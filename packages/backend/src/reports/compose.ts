@@ -287,6 +287,11 @@ export function dueMonthly(now = new Date()): string {
 }
 
 const nextWeek = (label: string) => isoWeekLabel(addDays(isoWeekRange(label)!.start, 7));
+const prevWeeks = (n: number) => (label: string) => isoWeekLabel(addDays(isoWeekRange(label)!.start, -7 * n));
+const prevMonth = (label: string) => {
+  const [y, m] = label.split("-").map(Number) as [number, number];
+  return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, "0")}`;
+};
 const nextMonth = (label: string) => {
   const [y, m] = label.split("-").map(Number) as [number, number];
   return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`;
@@ -295,20 +300,24 @@ const nextMonth = (label: string) => {
 /**
  * The scheduled run (every half hour): every issue due by `now` that does not exist yet, oldest first.
  * The newest one appears at the first run after it falls due (above); a long stop or an older gap is
- * filled too. A kind with no issue yet only gets its latest due one. An issue that fails does not hold
- * up the others; at most `limit` issues are written per run, the next run continues.
+ * filled too, but only within a lookback (a week of dailies, two weeks, one month): an older gap is left
+ * alone, so a stretch that nothing was judged in is not retried every run forever. A kind with no issue
+ * yet only gets its latest due one. An issue that fails does not hold up the others; at most `limit`
+ * issues are written per run, the next run continues.
  */
 export async function composeDueReports(now = new Date(), limit = 8): Promise<{ generated: string[]; failed: string[] }> {
   const generated: string[] = [];
   const failed: string[] = [];
-  const kinds: Array<{ kind: ReportKind; due: string; next: (k: string) => string; compose: (k: string) => Promise<unknown> }> = [
-    { kind: "daily", due: dueDaily(now), next: (k) => addDays(k, 1), compose: composeDaily },
-    { kind: "weekly", due: dueWeekly(now), next: nextWeek, compose: composeWeekly },
-    { kind: "monthly", due: dueMonthly(now), next: nextMonth, compose: composeMonthly },
+  const kinds: Array<{ kind: ReportKind; due: string; next: (k: string) => string; back: (k: string) => string; compose: (k: string) => Promise<unknown> }> = [
+    { kind: "daily", due: dueDaily(now), next: (k) => addDays(k, 1), back: (k) => addDays(k, -7), compose: composeDaily },
+    { kind: "weekly", due: dueWeekly(now), next: nextWeek, back: prevWeeks(2), compose: composeWeekly },
+    { kind: "monthly", due: dueMonthly(now), next: nextMonth, back: prevMonth, compose: composeMonthly },
   ];
   kinds: for (const k of kinds) {
     const have = new Set((await sql<{ key: string }[]>`SELECT key FROM reports WHERE kind = ${k.kind}`).map((r) => r.key));
-    const first = [...have].sort()[0] ?? k.due;
+    const oldest = [...have].sort()[0] ?? k.due;
+    const lookback = k.back(k.due);
+    const first = oldest > lookback ? oldest : lookback;
     for (let key = first; key <= k.due; key = k.next(key)) {
       if (have.has(key)) continue;
       if (shutdownSignal.signal.aborted || generated.length >= limit) break kinds;

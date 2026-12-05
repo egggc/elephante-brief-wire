@@ -86,3 +86,15 @@ test("empty older gaps cannot starve a later daily, weekly or monthly, and failu
     assert.ok(await report(kind!, key!), `${kind} ${key} was recovered past the empty gaps`);
   }
 });
+
+test("gaps older than the lookback are not retried every run", async () => {
+  // The last issue is a month old and everything since was empty: only the last week of dailies is tried.
+  await sql`INSERT INTO reports (kind, key, window_start, window_end, content, generated_at)
+    VALUES ('daily', '2024-01-01', now(), now(), ${sql.json({ sections: [] })}, now())`;
+  await item("2024-02-02");
+  const error = await composeDueReports(editionAt("daily", "2024-02-02", 3600)).then(() => null, (e: Error) => e);
+  assert.ok(error);
+  assert.doesNotMatch(error.message, /daily:2024-01-2[0-5]/);
+  assert.match(error.message, /daily:2024-01-26/);
+  assert.ok(await report("daily", "2024-02-02"));
+});
