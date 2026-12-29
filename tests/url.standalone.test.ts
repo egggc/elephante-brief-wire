@@ -91,3 +91,14 @@ test("the connection guard refuses private, mixed, reserved and empty DNS answer
     mock.restoreAll(); syncBuiltinESMExports();
   }
 });
+
+test("TRUSTED_FETCH_HOSTS lets exact named hosts through and nothing else", async () => {
+  process.env.TRUSTED_FETCH_HOSTS = "rsshub-rsshub-1";
+  try {
+    await assertPublicUrl("http://rsshub-rsshub-1:1200/people");
+    await assert.rejects(assertPublicUrl("http://127.0.0.1/"), /Blocked/);
+    await assert.rejects(assertPublicUrl("http://localhost/"), /Blocked/);
+  } finally {
+    delete process.env.TRUSTED_FETCH_HOSTS;
+  }
+});

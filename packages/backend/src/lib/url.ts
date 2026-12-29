@@ -137,6 +137,12 @@ export function isBlockedAddress(address: string): boolean {
   return false;
 }
 
+/** Exact hostnames of our own services (e.g. a self-hosted RSSHub container) that may be private. */
+function trustedHost(host: string): boolean {
+  const list = (process.env.TRUSTED_FETCH_HOSTS ?? "").split(",").map((h) => h.trim().toLowerCase()).filter(Boolean);
+  return list.includes(host.toLowerCase());
+}
+
 function blockedHostname(host: string): boolean {
   return host === "localhost" || host.endsWith(".localhost") || host.endsWith(".internal") || host === "metadata.google.internal";
 }
@@ -151,6 +157,7 @@ export async function assertPublicUrl(url: string, allowPrivate = false, resolve
   if (u.protocol !== "http:" && u.protocol !== "https:") throw new Error(`Blocked protocol ${u.protocol}`);
   if (allowPrivate) return u;
   const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (trustedHost(host)) return u;
   if (blockedHostname(host)) throw new Error(`Blocked host ${host}`);
   const literal = net.isIP(host) !== 0;
   const addresses = literal ? [{ address: host }] : resolve ? (await resolve(host)).map((address) => ({ address })) : await lookup(host, { all: true });
@@ -169,6 +176,13 @@ type LookupCallback = (err: NodeJS.ErrnoException | null, address: string | Arra
  */
 export function guardedLookup(hostname: string, options: { all?: boolean; family?: number } | number, callback: LookupCallback): void {
   const opts = typeof options === "number" ? { family: options } : options;
+  if (trustedHost(hostname)) {
+    lookup(hostname, { all: true, family: opts.family ?? 0 }).then(
+      (list) => (opts.all ? callback(null, list) : callback(null, list[0]?.address ?? "", list[0]?.family)),
+      (err: NodeJS.ErrnoException) => callback(err, opts.all ? [] : "", 0),
+    );
+    return;
+  }
   if (blockedHostname(hostname.toLowerCase())) {
     callback(Object.assign(new Error(`Blocked host ${hostname}`), { code: "EBLOCKED" }), opts.all ? [] : "", 0);
     return;
